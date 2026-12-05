@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP32 Smart Flood Early Warning System</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- Chart.js for responsive real-time graphs -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <!-- Firebase v10 Compat SDK (works on GitHub Pages AND local file:// preview) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+</head>
+<body>
+  <!-- Critical Flood Alert Banner -->
+  <div id="criticalBanner" class="critical-banner hidden" role="alert">
+    <div class="banner-inner">
+      <div class="banner-text">
+        <span class="pulse-dot"></span>
+        <strong>CRITICAL FLOOD ALERT:</strong>
+        <span id="criticalBannerMsg">Water level has exceeded the critical threshold. Take immediate precautions!</span>
+      </div>
+      <button id="muteAlarmBtn" class="btn btn-light-outline" type="button">Sound: OFF</button>
+    </div>
+  </div>
+
+  <!-- Simulation Mode Banner -->
+  <div id="simBanner" class="sim-banner hidden">
+    <div class="banner-inner sim-inner">
+      <div class="sim-label">
+        <span class="sim-pill">SIMULATION MODE</span>
+        <span>Showing live simulated ESP32 telemetry. Connect Firebase in <code>firebase-config.js</code> for real hardware data.</span>
+      </div>
+      <div class="sim-controls">
+        <button class="btn btn-sim" data-sim="normal" type="button">Normal</button>
+        <button class="btn btn-sim" data-sim="warning" type="button">Warning</button>
+        <button class="btn btn-sim" data-sim="critical" type="button">Critical</button>
+        <button class="btn btn-sim" data-sim="storm" type="button">Heavy Storm</button>
+        <button class="btn btn-sim" data-sim="offline" type="button">ESP32 Offline</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Navigation / Header -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="36" height="36" fill="none">
+            <rect width="36" height="36" rx="10" fill="#1d4ed8"/>
+            <path d="M6 22c3-3 6-3 9 0s6 3 9 0 6-3 6 0" stroke="#93c5fd" stroke-width="2.5" stroke-linecap="round"/>
+            <path d="M6 27c3-3 6-3 9 0s6 3 9 0 6-3 6 0" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
+            <path d="M18 7l6 8.5a6 6 0 11-12 0L18 7z" fill="#ffffff"/>
+          </svg>
+        </div>
+        <div>
+          <h1>ESP32 Flood Monitor</h1>
+          <p class="subtitle">Smart Real-Time Flood Early Warning System</p>
+        </div>
+      </div>
+
+      <div class="header-status">
+        <div id="riskBadge" class="risk-badge risk-normal">
+          <span class="status-dot"></span>
+          <span id="riskText">NORMAL</span>
+        </div>
+
+        <div id="espStatus" class="conn-pill conn-online">
+          <span class="conn-dot"></span>
+          <span id="espStatusText">ESP32 Online</span>
+        </div>
+
+        <label class="toggle-wrap" title="Toggle between simulated data and live Firebase Realtime Database">
+          <input type="checkbox" id="simToggle" checked />
+          <span class="toggle-slider"></span>
+          <span class="toggle-label">Simulation</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="subbar">
+      <div class="container subbar-inner">
+        <span>Last Sensor Update: <strong id="lastUpdated">--</strong></span>
+        <span>Data Source: <strong id="dataSourceLabel">Local Simulator</strong></span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="container main-grid">
+    <!-- Row 1: Primary Sensor Cards -->
+    <section class="cards-row" aria-label="Live Sensor Readings">
+      <!-- Ultrasonic Water Level Card -->
+      <article class="card sensor-card">
+        <div class="card-header">
+          <h2>Water Level</h2>
+          <span class="unit-tag">HY-SRF05</span>
+        </div>
+        <div class="metric-row">
+          <span id="waterLevelVal" class="metric-value">--</span>
+          <span class="metric-unit">cm</span>
+        </div>
+        <div class="gauge-track" aria-label="Water level gauge">
+          <div id="waterGaugeFill" class="gauge-fill" style="width: 0%;"></div>
+          <div id="warnMarker" class="gauge-marker marker-warn" style="left: 50%;" title="Warning Threshold"></div>
+          <div id="critMarker" class="gauge-marker marker-crit" style="left: 75%;" title="Critical Threshold"></div>
+        </div>
+        <div class="gauge-scale">
+          <span>0 cm</span>
+          <span id="warnScaleLabel">Warn: 100 cm</span>
+          <span id="critScaleLabel">Crit: 150 cm</span>
+          <span>200 cm</span>
+        </div>
+        <p id="waterSubtext" class="card-note">Distance from sensor: -- cm</p>
+      </article>
+
+      <!-- Rain Sensor Module Card -->
+      <article class="card sensor-card">
+        <div class="card-header">
+          <h2>Rainfall Detection</h2>
+          <span class="unit-tag">LM393 Rain Board</span>
+        </div>
+        <div class="rain-display">
+          <span id="rainIcon" class="rain-icon" aria-hidden="true">☀️</span>
+          <div>
+            <div id="rainStatusVal" class="metric-text">--</div>
+            <p id="rainIntensityText" class="card-note">Waiting for reading...</p>
+          </div>
+        </div>
+        <div class="mini-stat-row">
+          <span>Analog Output (AO)</span>
+          <strong id="rainRawVal">--</strong>
+        </div>
+      </article>
+
+      <!-- Water Contact / Surface Sensor Card -->
+      <article class="card sensor-card">
+        <div class="card-header">
+          <h2>Surface Water Sensor</h2>
+          <span class="unit-tag">Water Sensor</span>
+        </div>
+        <div class="metric-row">
+          <span id="waterSensorPctVal" class="metric-value">--</span>
+          <span class="metric-unit">%</span>
+        </div>
+        <div class="clarity-pill-wrap">
+          <span>Contact State:</span>
+          <span id="waterContactBadge" class="clarity-badge clarity-clear">--</span>
+        </div>
+        <div class="gauge-track slim">
+          <div id="waterSensorFill" class="gauge-fill water-contact-bar" style="width: 0%;"></div>
+        </div>
+        <div class="mini-stat-row" style="margin-top: 10px;">
+          <span>Signal ADC (0–4095)</span>
+          <strong id="waterSensorRawVal">--</strong>
+        </div>
+      </article>
+    </section>
+
+    <!-- Row 2: Sensor Health, Configurable Thresholds, System Overview -->
+    <section class="cards-row" aria-label="System Health and Configuration">
+      <!-- Sensor Health Card -->
+      <article class="card">
+        <div class="card-header">
+          <h2>Hardware &amp; Sensor Health</h2>
+          <span class="unit-tag">32-Pin ESP32</span>
+        </div>
+        <ul class="health-list">
+          <li>
+            <span>HY-SRF05 (GPIO 5 / 18)</span>
+            <span id="healthUltrasonic" class="health-pill pill-ok">OK</span>
+          </li>
+          <li>
+            <span>LM393 Rain Module (GPIO 34)</span>
+            <span id="healthRain" class="health-pill pill-ok">OK</span>
+          </li>
+          <li>
+            <span>Water Sensor (GPIO 35)</span>
+            <span id="healthWaterSensor" class="health-pill pill-ok">OK</span>
+          </li>
+          <li>
+            <span>5V Alarm Buzzer (GPIO 4)</span>
+            <span id="healthBuzzer" class="health-pill pill-idle">Standby</span>
+          </li>
+        </ul>
+      </article>
+
+      <!-- Configurable Thresholds Card -->
+      <article class="card">
+        <div class="card-header">
+          <h2>Flood Warning Thresholds</h2>
+          <span class="unit-tag">Configurable</span>
+        </div>
+        <form id="thresholdForm" class="threshold-form">
+          <div class="form-group">
+            <label for="warnInput">Warning Level (cm)</label>
+            <input type="number" id="warnInput" min="10" max="190" step="1" value="100" required />
+          </div>
+          <div class="form-group">
+            <label for="critInput">Critical Level (cm)</label>
+            <input type="number" id="critInput" min="20" max="200" step="1" value="150" required />
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Save Thresholds</button>
+            <button type="button" id="resetThresholdsBtn" class="btn btn-secondary">Reset</button>
+          </div>
+          <p id="thresholdFeedback" class="card-note">Saved automatically to this browser.</p>
+        </form>
+      </article>
+
+      <!-- System Overview Card -->
+      <article class="card">
+        <div class="card-header">
+          <h2>System Telemetry</h2>
+          <span class="unit-tag">Firebase RTDB</span>
+        </div>
+        <ul class="health-list">
+          <li>
+            <span>Firebase Config</span>
+            <span id="firebaseConfigStatus" class="health-pill pill-warn">Placeholder</span>
+          </li>
+          <li>
+            <span>Active Mode</span>
+            <strong id="activeModeText">Simulation</strong>
+          </li>
+          <li>
+            <span>Mounted Sensor Height</span>
+            <strong>200 cm</strong>
+          </li>
+          <li>
+            <span>Readings Logged</span>
+            <strong id="readingCount">0</strong>
+          </li>
+        </ul>
+      </article>
+    </section>
+
+    <!-- Row 3: Real-Time Charts -->
+    <section class="charts-row" aria-label="Real-Time Sensor Charts">
+      <article class="card chart-card">
+        <div class="card-header">
+          <h2>Live Ultrasonic Water Level (cm)</h2>
+          <span class="unit-tag">HY-SRF05</span>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="waterLevelChart"></canvas>
+        </div>
+      </article>
+
+      <article class="card chart-card">
+        <div class="card-header">
+          <h2>Surface Water Sensor Immersion (%)</h2>
+          <span class="unit-tag">Water Sensor</span>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="waterSensorChart"></canvas>
+        </div>
+      </article>
+    </section>
+
+    <!-- Row 4: Alert History -->
+    <section class="card alert-history-card" aria-label="Alert History">
+      <div class="card-header">
+        <div>
+          <h2>Alert History</h2>
+          <p class="card-note">Logs state transitions only (duplicates suppressed).</p>
+        </div>
+        <button id="clearAlertsBtn" class="btn btn-secondary" type="button">Clear Log</button>
+      </div>
+      <div id="alertList" class="alert-list">
+        <div class="alert-empty">No alerts recorded yet. System monitoring active.</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      ESP32 Smart Flood Early Warning System &bull; HY-SRF05 &bull; LM393 Rain Module &bull; Water Sensor &bull; GitHub Pages Ready
+    </div>
+  </footer>
+
+  <script src="firebase-config.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
